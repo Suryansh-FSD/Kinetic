@@ -9,6 +9,7 @@ import session from 'express-session';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import passport from 'passport';
+import nacl from 'tweetnacl';
 import { authenticateToken, issueToken } from '../middleware/auth.js';
 import User from '../models/User.js';
 
@@ -341,6 +342,82 @@ describe('protected routes', () => {
         }));
         const profile = await call('/auth/me', { authorization: `Bearer ${token}` });
         assert.equal(profile.status, 200);
+    });
+
+    it('register-did issues a token accepted by /auth/me', async (t) => {
+        const { registerDidHandler } = await import('../routes/auth.js');
+        const didApp = express();
+        didApp.use(express.json());
+        didApp.post(
+            '/auth/register-did',
+            authenticateToken,
+            registerDidHandler(async () => 'bafkreitestcid000000000000000000000000000000000000000000')
+        );
+        const didServer = await new Promise((resolve) => {
+            const s = didApp.listen(0, '127.0.0.1', () => resolve(s));
+        });
+
+        try {
+            const keyPair = nacl.sign.keyPair();
+            const message = 'Register DID for @octocat';
+            const signature = Buffer.from(
+                nacl.sign.detached(new TextEncoder().encode(message), keyPair.secretKey)
+            ).toString('hex');
+            const publicKey = Buffer.from(keyPair.publicKey).toString('hex');
+
+            t.mock.method(User, 'findById', async () => ({
+                _id: USER_ID,
+                github: 'octocat',
+                githubId: '42',
+                role: 'contributor',
+                wallet: null,
+                did: null,
+                ipfsCID: null,
+                didDocument: null,
+                async save() { return this; },
+            }));
+
+            const port = didServer.address().port;
+            const res = await fetch(`http://127.0.0.1:${port}/auth/register-did`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    authorization: `Bearer ${issueToken(CLAIMS)}`,
+                },
+                body: JSON.stringify({ publicKey, signature, message }),
+            });
+            assert.equal(res.status, 200);
+            const body = await res.json();
+            assert.ok(body.did.startsWith('did:key:z'));
+            assert.ok(body.token);
+
+            t.mock.restoreAll();
+            t.mock.method(User, 'findById', () => ({
+                select: async () => ({ _id: USER_ID, github: 'octocat', did: body.did, role: 'contributor', repositories: [] }),
+            }));
+            const profile = await call('/auth/me', { authorization: `Bearer ${body.token}` });
+            assert.equal(profile.status, 200);
+        } finally {
+            didServer.closeAllConnections();
+            await new Promise((resolve) => didServer.close(resolve));
+        }
+    });
+
+    it('returns 404 when updating wallet or reading repo info for a missing user', async (t) => {
+        t.mock.method(User, 'findByIdAndUpdate', async () => null);
+        const walletRes = await fetch(`${baseUrl}/auth/wallet`, {
+            method: 'PUT',
+            headers: {
+                'content-type': 'application/json',
+                authorization: `Bearer ${issueToken(CLAIMS)}`,
+            },
+            body: JSON.stringify({ wallet: '0x01cf0e2f2f715450' }),
+        });
+        assert.equal(walletRes.status, 404);
+
+        t.mock.method(User, 'findById', async () => null);
+        const infoRes = await call('/repo/info', { authorization: `Bearer ${issueToken(CLAIMS)}` });
+        assert.equal(infoRes.status, 404);
     });
 });
 

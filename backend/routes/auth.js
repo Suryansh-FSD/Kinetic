@@ -109,67 +109,67 @@ router.get('/me', authenticateToken, async (req, res) => {
  * Contributor provides their self-generated public key and cryptographic proof of possession.
  * The server never derives, generates, or controls the contributor's private key.
  */
-router.post('/register-did', authenticateToken, validateRegisterDID, async (req, res) => {
-    try {
-        const { publicKey, signature, message } = req.body;
-        const user = await User.findById(req.user.id);
-        if (!user) return res.status(404).json({ error: 'User not found' });
+export function registerDidHandler(upload = uploadToIPFS) {
+    return async (req, res) => {
+        try {
+            const { publicKey, signature, message } = req.body;
+            const user = await User.findById(req.user.id);
+            if (!user) return res.status(404).json({ error: 'User not found' });
 
-        // Verify cryptographic proof of possession (contributor possesses the private key)
-        const isValid = verifyContributorSignature({ publicKey, signature, message });
-        if (!isValid) {
-            return res.status(400).json({
-                success: false,
-                error: 'Cryptographic proof of possession failed. Signature is invalid for the provided public key and challenge.'
-            });
-        }
-
-        // Build W3C did:key and DID document directly from contributor public key (no server private key)
-        const { didString, didDocument } = buildDIDFromPublicKey(publicKey);
-
-        // Build enriched identity document with GitHub metadata
-        const identityDoc = buildIdentityDocument(user, didString, didDocument, user.wallet);
-
-        // Upload identity document to IPFS via Helia
-        const ipfsCID = await uploadToIPFS(identityDoc);
-
-        // Update MongoDB record
-        user.did = didString;
-        user.ipfsCID = ipfsCID;
-        user.didDocument = identityDoc;
-        await user.save();
-
-        const token = jwt.sign(
-            { id: user._id, github: user.github, did: user.did, role: user.role },
-            process.env.JWT_SECRET,
-            { expiresIn: '7d' }
-        );
-
-        res.status(200).json({
-            success: true,
-            message: 'Contributor identity registered successfully under contributor control',
-            did: didString,
-            ipfsCID,
-            didDocument: identityDoc,
-            token,
-            record: {
-                github: user.github,
-                did: user.did,
-                ipfsCID: user.ipfsCID,
-                wallet: user.wallet,
+            // Verify cryptographic proof of possession (contributor possesses the private key)
+            const isValid = verifyContributorSignature({ publicKey, signature, message });
+            if (!isValid) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Cryptographic proof of possession failed. Signature is invalid for the provided public key and challenge.'
+                });
             }
-        });
-    } catch (error) {
-        if (error.code === 11000) {
-            return res.status(409).json({
-                success: false,
-                error: 'This DID is already registered to another account.'
+
+            // Build W3C did:key and DID document directly from contributor public key (no server private key)
+            const { didString, didDocument } = buildDIDFromPublicKey(publicKey);
+
+            // Build enriched identity document with GitHub metadata
+            const identityDoc = buildIdentityDocument(user, didString, didDocument, user.wallet);
+
+            // Upload identity document to IPFS via Helia
+            const ipfsCID = await upload(identityDoc);
+
+            // Update MongoDB record
+            user.did = didString;
+            user.ipfsCID = ipfsCID;
+            user.didDocument = identityDoc;
+            await user.save();
+
+            const token = issueToken({ id: user._id, github: user.github, did: user.did, role: user.role });
+
+            res.status(200).json({
+                success: true,
+                message: 'Contributor identity registered successfully under contributor control',
+                did: didString,
+                ipfsCID,
+                didDocument: identityDoc,
+                token,
+                record: {
+                    github: user.github,
+                    did: user.did,
+                    ipfsCID: user.ipfsCID,
+                    wallet: user.wallet,
+                }
             });
+        } catch (error) {
+            if (error.code === 11000) {
+                return res.status(409).json({
+                    success: false,
+                    error: 'This DID is already registered to another account.'
+                });
+            }
+            console.error('Error registering contributor DID:', error);
+            res.status(500).json({ error: 'Server error during DID registration' });
         }
-        console.error('Error registering contributor DID:', error);
-        res.status(500).json({ error: 'Server error during DID registration' });
-    }
-});
+    };
+}
+
+router.post('/register-did', authenticateToken, validateRegisterDID, registerDidHandler());
 
 /**
  * GET /api/auth/did/:username
@@ -264,6 +264,7 @@ router.put('/wallet', authenticateToken, validateFlowWallet, async (req, res) =>
     try {
         const { wallet } = req.body;
         const user = await User.findByIdAndUpdate(req.user.id, { wallet }, { new: true });
+        if (!user) return res.status(404).json({ error: 'User not found' });
 
         res.json({
             success: true,
