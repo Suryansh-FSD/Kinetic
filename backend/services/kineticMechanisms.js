@@ -118,15 +118,22 @@ export async function verifyProofOfBuild(ownerRepo, runId, token, { expectedShas
  * @returns {number} Penalty multiplier (0.0 - 1.0)
  */
 export function calculateSpamPenalty(prTimestamps = []) {
-    const k = prTimestamps.length;
+    if (!Array.isArray(prTimestamps) || prTimestamps.length <= 1) return 1.0;
+
+    const sortedTimes = prTimestamps
+        .map(ts => new Date(ts).getTime())
+        .filter(ms => Number.isFinite(ms))
+        .sort((a, b) => a - b);
+
+    const k = sortedTimes.length;
     if (k <= 1) return 1.0;
 
     // Base diminishing returns formula: 1 / (1 + 0.1 * (k - 1))
     let penalty = 1 / (1 + 0.1 * (k - 1));
 
     // Velocity check: calculate time difference between recent submissions
-    const lastPRTime = new Date(prTimestamps[k - 1]).getTime();
-    const prevPRTime = new Date(prTimestamps[k - 2]).getTime();
+    const lastPRTime = sortedTimes[k - 1];
+    const prevPRTime = sortedTimes[k - 2];
     const diffMinutes = (lastPRTime - prevPRTime) / (1000 * 60);
 
     // Apply 20% extra penalty if PRs are submitted within 10 minutes of each other

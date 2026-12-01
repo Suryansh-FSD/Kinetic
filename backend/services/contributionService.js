@@ -542,8 +542,8 @@ export async function computeContributionScore(username, token, options = {}) {
                 repoConfig: record.repoConfig
                     ? {
                         name: record.repoConfig.name,
-                        weights: record.repoConfig.weights,
-                        bountyPool: record.repoConfig.bountyPool
+                        weights: record.repoConfig.weights ?? null,
+                        bountyPool: record.repoConfig.bountyPool ?? null
                     }
                     : null,
             };
